@@ -22,11 +22,12 @@ var ALLOW_SYSCALLS = []int{
 	syscall.SYS_RT_SIGRETURN, syscall.SYS_BRK,
 
 	//user/group
-	syscall.SYS_SETUID, syscall.SYS_SETGID, syscall.SYS_GETTID,
+	syscall.SYS_SETGROUPS, syscall.SYS_SETGID, syscall.SYS_SETUID, syscall.SYS_GETTID,
 	syscall.SYS_GETUID, syscall.SYS_GETGID,
 
 	// epoll
 	syscall.SYS_EPOLL_CTL, syscall.SYS_EPOLL_PWAIT,
+	syscall.SYS_EVENTFD2,
 }
 
 var ALLOW_ERROR_SYSCALLS = []int{

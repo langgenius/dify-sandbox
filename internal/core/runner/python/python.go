@@ -1,15 +1,16 @@
 package python
 
 import (
-	"crypto/rand"
+	"context"
 	_ "embed"
-	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,37 +27,57 @@ type PythonRunner struct {
 var sandbox_fs []byte
 
 func (p *PythonRunner) Run(
+	ctx context.Context,
 	code string,
 	timeout time.Duration,
 	stdin []byte,
 	preload string,
 	options *types.RunnerOptions,
-) (chan []byte, chan []byte, chan bool, error) {
+) (*runner.OutputCaptureResult, error) {
 	configuration := static.GetDifySandboxGlobalConfigurations()
 
-	// initialize the environment
-	untrusted_code_path, key, err := p.InitializeEnvironment(code, preload, options)
+	uid, err := AcquireUID(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, fmt.Errorf("no available sandbox UID: %w", err)
 	}
 
-	// capture the output
-	output_handler := runner.NewOutputCaptureRunner()
-	output_handler.SetTimeout(timeout)
-	output_handler.SetAfterExitHook(func() {
-		// remove untrusted code
-		os.Remove(untrusted_code_path)
+	bootstrapPath, err := p.InitializeEnvironment(preload, options, uid)
+	if err != nil {
+		ReleaseUID(uid)
+		return nil, err
+	}
+
+	codeReader, codeWriter, err := os.Pipe()
+	if err != nil {
+		os.Remove(bootstrapPath)
+		ReleaseUID(uid)
+		return nil, err
+	}
+
+	outputHandler := runner.NewOutputCaptureRunner()
+	outputHandler.SetTimeout(timeout)
+	outputHandler.SetAfterExitHook(func() {
+		codeReader.Close()
+		codeWriter.Close()
+		os.Remove(bootstrapPath)
+		ReleaseUID(uid)
 	})
 
 	// create a new process
 	cmd := exec.Command(
 		configuration.PythonPath,
-		untrusted_code_path,
+		bootstrapPath,
 		LIB_PATH,
-		key,
 	)
-	cmd.Env = []string{}
+	cmd.Env = []string{
+		// The sandbox child loads a Go c-shared library to install seccomp.
+		// Disable Go runtime features that may issue housekeeping syscalls after
+		// the seccomp filter is active; the prescript removes this before running
+		// user code.
+		"GODEBUG=decoratemappings=0,containermaxprocs=0,updatemaxprocs=0",
+	}
 	cmd.Dir = LIB_PATH
+	cmd.ExtraFiles = []*os.File{codeReader}
 
 	if configuration.Proxy.Socks5 != "" {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("HTTPS_PROXY=%s", configuration.Proxy.Socks5))
@@ -70,6 +91,16 @@ func (p *PythonRunner) Run(
 		}
 	}
 
+	if configuration.Proxy.NoProxy != "" {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("NO_PROXY=%s", configuration.Proxy.NoProxy))
+	}
+
+	for _, envVar := range configuration.AllowedEnvVars {
+		if val := os.Getenv(envVar); val != "" {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", envVar, val))
+		}
+	}
+
 	if len(configuration.AllowedSyscalls) > 0 {
 		cmd.Env = append(cmd.Env,
 			fmt.Sprintf("ALLOWED_SYSCALLS=%s",
@@ -78,27 +109,27 @@ func (p *PythonRunner) Run(
 		)
 	}
 
-	err = output_handler.CaptureOutput(cmd)
+	go func() {
+		_, _ = io.WriteString(codeWriter, code)
+		codeWriter.Close()
+	}()
+
+	err = outputHandler.CaptureOutput(ctx, cmd)
 	if err != nil {
-		return nil, nil, nil, err
+		codeReader.Close()
+		codeWriter.Close()
+		os.Remove(bootstrapPath)
+		ReleaseUID(uid)
+		return nil, err
 	}
 
-	return output_handler.GetStdout(), output_handler.GetStderr(), output_handler.GetDone(), nil
+	return outputHandler.Result(), nil
 }
 
-func (p *PythonRunner) InitializeEnvironment(code string, preload string, options *types.RunnerOptions) (string, string, error) {
-	if !checkLibAvaliable() {
-		// ensure environment is reversed
-		releaseLibBinary(false)
-	}
-
-	// create a tmp dir and copy the python script
-	temp_code_name := strings.ReplaceAll(uuid.New().String(), "-", "_")
-	temp_code_name = strings.ReplaceAll(temp_code_name, "/", ".")
-
+func buildBootstrap(preload string, options *types.RunnerOptions, uid int) string {
 	script := strings.Replace(
 		string(sandbox_fs),
-		"{{uid}}", strconv.Itoa(static.SANDBOX_USER_UID), 1,
+		"{{uid}}", strconv.Itoa(uid), 1,
 	)
 
 	script = strings.Replace(
@@ -118,48 +149,37 @@ func (p *PythonRunner) InitializeEnvironment(code string, preload string, option
 		)
 	}
 
-	script = strings.Replace(
+	return strings.Replace(
 		script,
 		"{{preload}}",
 		fmt.Sprintf("%s\n", preload),
 		1,
 	)
+}
 
-	// generate a random 512 bit key
-	key_len := 64
-	key := make([]byte, key_len)
-	_, err := rand.Read(key)
+func (p *PythonRunner) InitializeEnvironment(preload string, options *types.RunnerOptions, uid int) (string, error) {
+	if !checkLibAvaliable() {
+		releaseLibBinary(false)
+	}
+
+	tempCodeName := strings.ReplaceAll(uuid.New().String(), "-", "_")
+	tempCodeName = strings.ReplaceAll(tempCodeName, "/", ".")
+
+	script := buildBootstrap(preload, options, uid)
+
+	bootstrapPath := fmt.Sprintf("%s/tmp/%s.py", LIB_PATH, tempCodeName)
+	err := os.MkdirAll(path.Dir(bootstrapPath), 0755)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-
-	// encrypt the code
-	encrypted_code := make([]byte, len(code))
-	for i := 0; i < len(code); i++ {
-		encrypted_code[i] = code[i] ^ key[i%key_len]
-	}
-
-	// encode code using base64
-	code = base64.StdEncoding.EncodeToString(encrypted_code)
-	// encode key using base64
-	encoded_key := base64.StdEncoding.EncodeToString(key)
-
-	code = strings.Replace(
-		script,
-		"{{code}}",
-		code,
-		1,
-	)
-
-	untrusted_code_path := fmt.Sprintf("%s/tmp/%s.py", LIB_PATH, temp_code_name)
-	err = os.MkdirAll(path.Dir(untrusted_code_path), 0755)
+	err = os.WriteFile(bootstrapPath, []byte(script), 0600)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	err = os.WriteFile(untrusted_code_path, []byte(code), 0755)
-	if err != nil {
-		return "", "", err
+	if err = syscall.Chown(bootstrapPath, uid, static.SANDBOX_GROUP_ID); err != nil {
+		os.Remove(bootstrapPath)
+		return "", fmt.Errorf("chown script to uid %d: %w", uid, err)
 	}
 
-	return untrusted_code_path, encoded_key, nil
+	return bootstrapPath, nil
 }

@@ -1,0 +1,42 @@
+# Version configuration file - centralized management of all software versions
+versions:
+  # Base images
+  python: "dhi.io/python:3-debian13-sfw-ent-dev"
+  golang: "1.26.10"
+  nodejs: "v24.22.1"
+  
+  # Python packages (unified configuration)
+  python_packages: "httpx==0.27.2 requests==2.33.0 jinja2==3.1.6 PySocks httpx[socks] msgpack==1.2.3"
+  
+  # System packages
+  system_packages:
+    - pkg-config
+    - libseccomp-dev
+    - wget
+    - curl
+    - xz-utils
+    - zlib1g
+    - expat
+    - perl
+    - libsqlite3-0
+  
+  # Build dependencies
+  build_packages:
+    - pkg-config
+    - gcc
+    - libseccomp-dev
+
+# Mirror configuration
+mirrors:
+  debian: "http://deb.debian.org/debian testing main"
+  nodejs: "https://npmmirror.com/mirrors/node"
+  golang: "https://golang.org/dl"
+  
+# Architecture-specific configuration
+architectures:
+  amd64:
+    golang_arch: "linux-amd64"
+    nodejs_arch: "linux-x64"
+  arm64:
+    golang_arch: "linux-arm64"
+    nodejs_arch: "linux-arm64" 

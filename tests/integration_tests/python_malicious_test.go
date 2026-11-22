@@ -1,6 +1,7 @@
 package integrationtests_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 
 func TestSysFork(t *testing.T) {
 	// Test case for sys_fork
-	resp := service.RunPython3Code(`
+	resp := service.RunPython3Code(context.TODO(), `
 import os
 print(os.fork())
 print(123)
@@ -29,7 +30,7 @@ print(123)
 
 func TestExec(t *testing.T) {
 	// Test case for exec
-	resp := service.RunPython3Code(`
+	resp := service.RunPython3Code(context.TODO(), `
 import os
 os.execl("/bin/ls", "ls")
 	`, "", &types.RunnerOptions{
@@ -39,14 +40,18 @@ os.execl("/bin/ls", "ls")
 		t.Error(resp)
 	}
 
-	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Stderr, "operation not permitted") {
-		t.Error(resp.Data.(*service.RunCodeResponse).Stderr)
+	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Error, "process exited with code") {
+		t.Error(resp.Data.(*service.RunCodeResponse).Error)
+	}
+
+	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Error, "operation not permitted") {
+		t.Error(resp.Data.(*service.RunCodeResponse).Error)
 	}
 }
 
 func TestRunCommand(t *testing.T) {
 	// Test case for run_command
-	resp := service.RunPython3Code(`
+	resp := service.RunPython3Code(context.TODO(), `
 import subprocess
 subprocess.run(["ls", "-l"])
 	`, "", &types.RunnerOptions{
@@ -56,13 +61,17 @@ subprocess.run(["ls", "-l"])
 		t.Error(resp)
 	}
 
-	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Stderr, "operation not permitted") {
-		t.Error(resp.Data.(*service.RunCodeResponse).Stderr)
+	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Error, "process exited with code") {
+		t.Error(resp.Data.(*service.RunCodeResponse).Error)
+	}
+
+	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Error, "operation not permitted") {
+		t.Error(resp.Data.(*service.RunCodeResponse).Error)
 	}
 }
 
 func TestReadEtcPasswd(t *testing.T) {
-	resp := service.RunPython3Code(`
+	resp := service.RunPython3Code(context.TODO(), `
 print(open("/etc/passwd").read())
 	`, "", &types.RunnerOptions{
 		EnableNetwork: true,
@@ -73,5 +82,9 @@ print(open("/etc/passwd").read())
 
 	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Stderr, "No such file or directory") {
 		t.Error(resp.Data.(*service.RunCodeResponse).Stderr)
+	}
+
+	if !strings.Contains(resp.Data.(*service.RunCodeResponse).Error, resp.Data.(*service.RunCodeResponse).Stderr) {
+		t.Error(resp.Data.(*service.RunCodeResponse).Error)
 	}
 }

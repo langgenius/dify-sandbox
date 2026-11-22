@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/langgenius/dify-sandbox/internal/core/runner/python"
@@ -9,52 +11,31 @@ import (
 	"github.com/langgenius/dify-sandbox/internal/types"
 )
 
-type RunCodeResponse struct {
-	Stderr string `json:"error"`
-	Stdout string `json:"stdout"`
-}
-
-func RunPython3Code(code string, preload string, options *runner_types.RunnerOptions) *types.DifySandboxResponse {
+func RunPython3Code(ctx context.Context, code string, preload string, options *runner_types.RunnerOptions) *types.DifySandboxResponse {
 	if err := checkOptions(options); err != nil {
 		return types.ErrorResponse(-400, err.Error())
 	}
 
 	if !static.GetDifySandboxGlobalConfigurations().EnablePreload {
-	    preload = ""
+		preload = ""
 	}
-	
+
 	timeout := time.Duration(
 		static.GetDifySandboxGlobalConfigurations().WorkerTimeout * int(time.Second),
 	)
 
 	runner := python.PythonRunner{}
-	stdout, stderr, done, err := runner.Run(
+	result, err := runner.Run(ctx,
 		code, timeout, nil, preload, options,
 	)
 	if err != nil {
+		if errors.Is(err, python.ErrUIDPoolExhausted) {
+			return types.ErrorResponse(-429, err.Error())
+		}
 		return types.ErrorResponse(-500, err.Error())
 	}
 
-	stdout_str := ""
-	stderr_str := ""
-
-	defer close(done)
-	defer close(stdout)
-	defer close(stderr)
-
-	for {
-		select {
-		case <-done:
-			return types.SuccessResponse(&RunCodeResponse{
-				Stdout: stdout_str,
-				Stderr: stderr_str,
-			})
-		case out := <-stdout:
-			stdout_str += string(out)
-		case err := <-stderr:
-			stderr_str += string(err)
-		}
-	}
+	return types.SuccessResponse(collectRunCodeResponse(result))
 }
 
 type ListDependenciesResponse struct {
