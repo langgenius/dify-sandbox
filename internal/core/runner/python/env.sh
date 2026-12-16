@@ -21,6 +21,9 @@ copy_and_link() {
         # If src_file is a device file, copy it and change permissions
         cp "$src_file" "$dest_file"
         chmod 444 "$dest_file"
+    elif [ ! -L "$dest_file" ] && [ "$src_file" -ef "$dest_file" ]; then
+        # Avoid the temporary link that ln -f creates even for the same inode.
+        return 0
     else
         # Otherwise, create a hard link and change the permissions to read-only
         ln -f "$src_file" "$dest_file" 2>/dev/null || { cp "$src_file" "$dest_file" && chmod 444 "$dest_file"; }
