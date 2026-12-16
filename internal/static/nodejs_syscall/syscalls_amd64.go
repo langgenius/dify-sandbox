@@ -39,6 +39,10 @@ var ALLOW_SYSCALLS = []int{
 	syscall.SYS_READLINK,
 	syscall.SYS_DUP3,
 	syscall.SYS_EVENTFD2,
+
+	// Needed with the network off too. They used to be in ALLOW_NETWORK_SYSCALLS, so code run
+	// without the network was killed when it reached one of them.
+	syscall.SYS_UNAME, syscall.SYS_FSTATFS, syscall.SYS_PPOLL,
 }
 
 var ALLOW_ERROR_SYSCALLS = []int{
@@ -47,7 +51,6 @@ var ALLOW_ERROR_SYSCALLS = []int{
 
 var ALLOW_NETWORK_SYSCALLS = []int{
 	syscall.SYS_SOCKET, syscall.SYS_CONNECT, syscall.SYS_BIND, syscall.SYS_LISTEN, syscall.SYS_ACCEPT, syscall.SYS_SENDTO, syscall.SYS_RECVFROM,
-	syscall.SYS_GETSOCKNAME, syscall.SYS_RECVMSG, syscall.SYS_GETPEERNAME, syscall.SYS_SETSOCKOPT, syscall.SYS_PPOLL, syscall.SYS_UNAME,
+	syscall.SYS_GETSOCKNAME, syscall.SYS_RECVMSG, syscall.SYS_GETPEERNAME, syscall.SYS_SETSOCKOPT,
 	syscall.SYS_SENDMSG, syscall.SYS_GETSOCKOPT,
-	syscall.SYS_FCNTL, syscall.SYS_FSTATFS,
 }

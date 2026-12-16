@@ -219,3 +219,20 @@ console.log(process.env.UNLISTED_ENV_VAR || 'not_found');
 		t.Fatalf("expected UNLISTED_ENV_VAR NOT to be propagated, but it was: %q\n", data.Stdout)
 	}
 }
+
+func TestNodejsWithoutNetwork(t *testing.T) {
+	// os.release() calls uname, which used to be allowed only with the network on.
+	resp := service.RunNodeJsCode(context.TODO(), `
+console.log(require("os").release() ? "ok" : "empty");
+	`, "", &types.RunnerOptions{
+		EnableNetwork: false,
+	})
+	if resp.Code != 0 {
+		t.Fatal(resp)
+	}
+
+	data := resp.Data.(*service.RunCodeResponse)
+	if data.Error != "" || strings.TrimSpace(data.Stdout) != "ok" {
+		t.Fatalf("stdout: %q, error: %q\n", data.Stdout, data.Error)
+	}
+}

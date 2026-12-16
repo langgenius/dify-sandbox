@@ -4,6 +4,8 @@ package nodejs_syscall
 
 import "syscall"
 
+const SYS_RSEQ = 293
+
 var ALLOW_SYSCALLS = []int{
 	// file
 	syscall.SYS_CLOSE, syscall.SYS_WRITE, syscall.SYS_READ,
@@ -28,10 +30,18 @@ var ALLOW_SYSCALLS = []int{
 	// epoll
 	syscall.SYS_EPOLL_CTL, syscall.SYS_EPOLL_PWAIT,
 	syscall.SYS_EVENTFD2,
+
+	// glibc 2.35+ aborts a new thread whose rseq registration fails ("rseq registration failed").
+	// It is allowed on amd64 and for Python on arm64 for the same reason.
+	SYS_RSEQ,
+
+	// Needed with the network off too. They used to be in ALLOW_NETWORK_SYSCALLS, so code run
+	// without the network was killed when it reached one of them.
+	syscall.SYS_UNAME, syscall.SYS_FSTATAT, syscall.SYS_FSTATFS, syscall.SYS_LSEEK, syscall.SYS_PPOLL,
 }
 
 var ALLOW_ERROR_SYSCALLS = []int{
-	syscall.SYS_CLONE, 293,
+	syscall.SYS_CLONE,
 }
 
 var ALLOW_NETWORK_SYSCALLS = []int{
@@ -39,7 +49,5 @@ var ALLOW_NETWORK_SYSCALLS = []int{
 	syscall.SYS_SENDTO, syscall.SYS_RECVFROM,
 	syscall.SYS_GETSOCKNAME, syscall.SYS_SETSOCKOPT, syscall.SYS_GETSOCKOPT,
 	syscall.SYS_SENDMMSG, syscall.SYS_RECVMSG,
-	syscall.SYS_GETPEERNAME, syscall.SYS_PPOLL, syscall.SYS_UNAME,
-	syscall.SYS_FSTATAT, syscall.SYS_LSEEK,
-	syscall.SYS_FSTATFS,
+	syscall.SYS_GETPEERNAME,
 }

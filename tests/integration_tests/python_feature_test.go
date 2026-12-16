@@ -276,3 +276,47 @@ print(os.environ.get('UNLISTED_ENV_VAR', 'not_found'))
 		t.Fatalf("expected UNLISTED_ENV_VAR NOT to be propagated, but it was: %q\n", data.Stdout)
 	}
 }
+
+func TestPythonWithoutNetwork(t *testing.T) {
+	// Each case reaches a syscall that used to be allowed only with the network on.
+	cases := map[string]string{
+		"print":    `print("ok")`,
+		"stat":     "import os\nprint('ok' if os.path.exists('/') else 'missing')",
+		"poll":     "import select\nselect.poll().poll(1)\nprint('ok')",
+		"fstatvfs": "import os\nos.fstatvfs(os.open('/', os.O_RDONLY))\nprint('ok')",
+	}
+	for name, code := range cases {
+		t.Run(name, func(t *testing.T) {
+			resp := service.RunPython3Code(context.TODO(), code, "", &types.RunnerOptions{
+				EnableNetwork: false,
+			})
+			if resp.Code != 0 {
+				t.Fatal(resp)
+			}
+
+			data := resp.Data.(*service.RunCodeResponse)
+			if data.Error != "" || strings.TrimSpace(data.Stdout) != "ok" {
+				t.Fatalf("stdout: %q, error: %q\n", data.Stdout, data.Error)
+			}
+		})
+	}
+}
+
+func TestPythonStatx(t *testing.T) {
+	resp := service.RunPython3Code(context.TODO(), `
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+buf = ctypes.create_string_buffer(256)
+print("ok" if libc.statx(-100, b"/", 0, 0x7ff, buf) == 0 else ctypes.get_errno())
+	`, "", &types.RunnerOptions{
+		EnableNetwork: true,
+	})
+	if resp.Code != 0 {
+		t.Fatal(resp)
+	}
+
+	data := resp.Data.(*service.RunCodeResponse)
+	if data.Error != "" || strings.TrimSpace(data.Stdout) != "ok" {
+		t.Fatalf("stdout: %q, error: %q\n", data.Stdout, data.Error)
+	}
+}
