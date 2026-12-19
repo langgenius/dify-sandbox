@@ -15,10 +15,16 @@ concurrency:
 jobs:
   test:
     name: Test
-    runs-on: ${{ matrix.arch == 'amd64' && 'depot-ubuntu-24.04' || 'arm64_runner' }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [amd64, arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
 
     steps:
       - name: Checkout code
@@ -26,26 +32,26 @@ jobs:
 
       - name: Install yq for Dockerfile generation
         run: |
-          ARCH=$(uname -m)
-          if [ "$ARCH" = "x86_64" ]; then
+          ARCH="$(uname -m)"
+          if [ "${ARCH}" = "x86_64" ]; then
             YQ_ARCH="amd64"
-          elif [ "$ARCH" = "aarch64" ]; then
+          elif [ "${ARCH}" = "aarch64" ]; then
             YQ_ARCH="arm64"
           else
-            echo "Unsupported architecture: $ARCH"
+            echo "Unsupported architecture: ${ARCH}"
             exit 1
           fi
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}
+          sudo wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}"
           sudo chmod +x /usr/local/bin/yq
 
       - name: Generate Dockerfiles
         run: |
           cd docker
-          ./generate.sh test ${{ matrix.arch }}
+          ./generate.sh test "${{ matrix.arch }}"
 
       - name: Build and run tests
         run: |
-          docker build -t test -f docker/${{ matrix.arch }}-test.gen.dockerfile .
+          docker build --platform "${{ matrix.platform }}" -t test -f "docker/${{ matrix.arch }}-test.gen.dockerfile" .
           # Defer tests to docker run with seccomp=unconfined so Docker's default
           # seccomp cannot mask validation of the sandbox's early io_uring filter.
           docker run --rm --security-opt seccomp=unconfined test

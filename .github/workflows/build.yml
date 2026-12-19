@@ -1,50 +1,43 @@
-name: Universal Build
+name: Build and Push Docker Images
 
 on:
-  workflow_call:
-    inputs:
-      runner:
-        required: true
-        type: string
-      arch:
-        required: true
-        type: string
-      arch_label:
-        required: true
-        type: string
-    secrets:
-      DOCKERHUB_USER:
-        required: true
-      DOCKERHUB_TOKEN:
-        required: true
-      AWS_ACCESS_KEY_ID:
-        required: true
-      AWS_SECRET_ACCESS_KEY:
-        required: true
-      AWS_REGION:
-        required: true
+  push:
+    branches:
+      - main
+  release:
+    types: [published]
+
+env:
+  DOCKERHUB_IMAGE: ${{ vars.DIFY_SANDBOX_IMAGE_NAME || 'langgenius/dify-sandbox' }}
+  ECR_REGISTRY: ${{ vars.AWS_ECR_REGISTRY }}
+  ECR_REPOSITORY: ${{ vars.AWS_ECR_REPOSITORY }}
 
 jobs:
   build:
-    name: Build ${{ inputs.arch_label }}
-    runs-on: ${{ inputs.runner }}
-    env:
-      DOCKERHUB_IMAGE: ${{ vars.DIFY_SANDBOX_IMAGE_NAME || 'langgenius/dify-sandbox' }}
-      ECR_REGISTRY: ${{ vars.AWS_ECR_REGISTRY }}
-      ECR_REPOSITORY: ${{ vars.AWS_ECR_REPOSITORY }}
-
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USER }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Login to Docker Hardened Images
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: dhi.io
           username: ${{ secrets.DOCKERHUB_USER }}
@@ -63,7 +56,7 @@ jobs:
           registry: ${{ env.ECR_REGISTRY }}
           registry-type: public
 
-      - name: Extract metadata (tags, labels) for Docker
+      - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -80,6 +73,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          sudo apt-get update
           sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y \
             -o Dpkg::Options::="--force-confdef" \
             -o Dpkg::Options::="--force-confold" \
@@ -87,26 +81,26 @@ jobs:
 
       - name: Install yq for version configuration
         run: |
-          ARCH=$(uname -m)
-          if [ "$ARCH" = "x86_64" ]; then
+          ARCH="$(uname -m)"
+          if [ "${ARCH}" = "x86_64" ]; then
             YQ_ARCH="amd64"
-          elif [ "$ARCH" = "aarch64" ]; then
+          elif [ "${ARCH}" = "aarch64" ]; then
             YQ_ARCH="arm64"
           else
-            echo "Unsupported architecture: $ARCH"
+            echo "Unsupported architecture: ${ARCH}"
             exit 1
           fi
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}
+          sudo wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}"
           sudo chmod +x /usr/local/bin/yq
 
       - name: Read Go version from configuration
         id: go-version
         run: |
-          GO_VERSION=$(yq eval '.versions.golang' docker/versions.yaml)
-          echo "go-version=${GO_VERSION}" >> $GITHUB_OUTPUT
+          GO_VERSION="$(yq eval '.versions.golang' docker/versions.yaml)"
+          echo "go-version=${GO_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ steps.go-version.outputs.go-version }}
 
@@ -114,25 +108,96 @@ jobs:
         run: go mod tidy
 
       - name: Run Build Binary
-        run: bash ./build/build_${{ inputs.arch }}.sh
+        run: bash "./build/build_${{ matrix.arch }}.sh"
 
       - name: Generate Dockerfiles
         run: |
           cd docker
-          ./generate.sh production ${{ inputs.arch }}
+          ./generate.sh production "${{ matrix.arch }}"
 
       - name: Run Build Docker Image
-        run: docker build -t dify-sandbox -f ./docker/${{ inputs.arch }}-production.gen.dockerfile .
+        run: docker build -t dify-sandbox -f "./docker/${{ matrix.arch }}-production.gen.dockerfile" .
 
-      - name: Tag Docker Images
-        run: 
-          for tag in $(echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n');
-          do
-            docker tag dify-sandbox "$tag-${{ inputs.arch }}";
-          done
-      - name: Push Docker Image
-        run:
-          for tag in $(echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n');
-          do
-            docker push $tag-${{ inputs.arch }};
-          done
+      - name: Publish architecture-specific tags
+        env:
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          arch="${{ matrix.arch }}"
+          published=0
+          while IFS= read -r tag; do
+            if [ -z "${tag}" ]; then
+              continue
+            fi
+            docker tag dify-sandbox "${tag}-${arch}"
+            docker push "${tag}-${arch}"
+            published=1
+          done < <(jq -r '.tags[]' <<<"${META_JSON}")
+          if [ "${published}" -eq 0 ]; then
+            echo "metadata-action produced no tags to publish"
+            exit 1
+          fi
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to Docker Hardened Images
+        uses: docker/login-action@v3
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+        with:
+          registry: ${{ env.ECR_REGISTRY }}
+          registry-type: public
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.DOCKERHUB_IMAGE }}
+            ${{ format('{0}/{1}', env.ECR_REGISTRY, env.ECR_REPOSITORY) }}
+          tags: |
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+            type=ref,event=branch
+            type=sha,enable=true,priority=100,prefix=,suffix=,format=long
+            type=raw,value=${{ github.ref_name }},enable=${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Create and push manifest list
+        env:
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          published=0
+          while IFS= read -r tag; do
+            if [ -z "${tag}" ]; then
+              continue
+            fi
+            docker manifest create "${tag}" "${tag}-amd64" "${tag}-arm64"
+            docker manifest push "${tag}"
+            published=1
+          done < <(jq -r '.tags[]' <<<"${META_JSON}")
+          if [ "${published}" -eq 0 ]; then
+            echo "metadata-action produced no tags to publish"
+            exit 1
+          fi
+
+      - name: Inspect image
+        run: |
+          docker manifest inspect "${DOCKERHUB_IMAGE}:${{ steps.meta.outputs.version }}"
