@@ -65,6 +65,31 @@ func TestCaptureOutputTracksNonZeroExitCodeWithoutDroppingStderr(t *testing.T) {
 	}
 }
 
+func TestCaptureOutputStderrChunksAreNotOverwritten(t *testing.T) {
+	r := NewOutputCaptureRunner()
+	cmd := exec.Command("/bin/sh", "-c", "printf 'first' >&2; sleep 0.05; printf 'XXXXX' >&2")
+
+	if err := r.CaptureOutput(context.Background(), cmd); err != nil {
+		t.Fatalf("capture output failed: %v", err)
+	}
+
+	first := <-r.Result().GetStderr()
+	second := <-r.Result().GetStderr()
+	<-r.Result().GetDone()
+
+	if string(first) != "first" {
+		t.Fatalf("expected first stderr chunk to remain intact, got %q", first)
+	}
+
+	if string(second) != "XXXXX" {
+		t.Fatalf("expected second stderr chunk, got %q", second)
+	}
+
+	if r.Result().GetExitCode() != 0 {
+		t.Fatalf("expected zero exit code, got %d", r.Result().GetExitCode())
+	}
+}
+
 func TestCaptureOutputReportsTimeoutAsExecutionError(t *testing.T) {
 	r := NewOutputCaptureRunner()
 	r.SetTimeout(50 * time.Millisecond)
